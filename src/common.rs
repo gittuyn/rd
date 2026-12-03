@@ -120,9 +120,34 @@ impl Drop for SimpleCallOnReturn {
     }
 }
 
+/// Brand of this build. `hbb_common` defaults `APP_NAME` to "RustDesk", and config file names,
+/// IPC names, the log directory and the deep link prefix all derive from it.
+pub const APP_BRAND: &str = "RD";
+
+/// Replace the upstream default brand before the first `Config` access, so a build without a
+/// `custom.txt` still reads and writes its own config, log and IPC paths. A verified custom client
+/// config still overrides this afterwards.
+fn apply_app_brand() {
+    let mut app_name = hbb_common::config::APP_NAME.write().unwrap();
+    if *app_name == "RustDesk" {
+        *app_name = APP_BRAND.to_owned();
+    }
+    drop(app_name);
+    // The upstream credit links to rustdesk.com, so it is off by default in this build. A custom
+    // client config can still turn it back on. Attribution stays in LICENCE and NOTICE.
+    hbb_common::config::BUILTIN_SETTINGS
+        .write()
+        .unwrap()
+        .entry(keys::OPTION_HIDE_POWERED_BY_ME.to_owned())
+        .or_insert_with(|| "Y".to_owned());
+}
+
 /// `sodium_init()` chooses libsodium's implementations, so it runs before anything else uses the
 /// library: a later call swaps Poly1305 under a computation another thread is in the middle of.
 pub fn init_sodium() {
+    // Every entry point (main, core_main, the Flutter side and the Android boot service) reaches
+    // this before it loads `Config` or a custom client config.
+    apply_app_brand();
     if hbb_common::sodiumoxide::init().is_err() {
         log::error!("Failed to initialize libsodium");
     }

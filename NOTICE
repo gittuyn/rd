@@ -1,0 +1,14 @@
+RD
+
+This application is a modified build of RustDesk, distributed under the name "RD".
+
+Upstream project: RustDesk (https://github.com/rustdesk/rustdesk)
+Copyright (C) 2023 RustDesk contributors
+Licensed under the GNU Affero General Public License, version 3 (see LICENCE).
+
+This build keeps the RustDesk source code, protocol and functionality, and changes
+the application name, package identifier, icons and default configuration. The
+modifications are published in this repository, which is the corresponding source
+for the binaries released from it, as required by section 13 of the licence.
+
+RustDesk and the RustDesk logo are not claimed as trademarks of this project.

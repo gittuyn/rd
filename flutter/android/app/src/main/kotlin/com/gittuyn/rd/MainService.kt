@@ -1,4 +1,4 @@
-package com.carriez.flutter_hbb
+package com.gittuyn.rd
 
 import ffi.FFI
 
@@ -741,7 +741,7 @@ class MainService : Service() {
                 true
             } else {
                 val display = mp.createVirtualDisplay(
-                    "RustDeskVD",
+                    "RDVD",
                     SCREEN_INFO.width, SCREEN_INFO.height, SCREEN_INFO.dpi, VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
                     s, null, null
                 )

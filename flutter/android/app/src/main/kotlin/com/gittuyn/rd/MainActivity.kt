@@ -1,4 +1,4 @@
-package com.carriez.flutter_hbb
+package com.gittuyn.rd
 
 /**
  * Handle events from flutter

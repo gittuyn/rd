@@ -1,0 +1,266 @@
+name: Sync upstream and build RD
+
+# Rebuilds this fork on top of the official rustdesk/rustdesk source and builds
+# the RD APKs through the existing tag build.
+#
+# `master` is always exactly "one upstream commit + one RD commit", so a new
+# upstream commit becomes the new base and the RD branding is re-applied on it.
+# The branding is derived from master itself (the diff against the upstream
+# commit master was built on), not from a hand-maintained patch file: whatever
+# is in master is what carries over, and nothing drifts out of date.
+#
+# If the branding no longer applies the run stops and opens an issue instead of
+# pushing a half-branded tree. The branding edits files upstream also edits, so
+# a conflict is a real decision, not something a script should guess.
+
+on:
+  schedule:
+    # Forks have scheduled workflows disabled until someone enables them in the
+    # Actions tab, and GitHub pauses them after 60 days without repository activity.
+    - cron: "23 4 * * *"
+  workflow_dispatch:
+    inputs:
+      upstream-ref:
+        description: "Upstream branch or tag to sync"
+        required: true
+        default: "master"
+      force:
+        description: "Rebuild even when master already sits on this upstream commit"
+        type: boolean
+        default: false
+  push:
+    branches: [master]
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: rd-sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    # The rewrite below is pushed with a token that can start workflows, so the
+    # run it triggers has to recognise itself and stop.
+    if: >-
+      github.actor != 'github-actions[bot]' &&
+      !startsWith(github.event.head_commit.message, 'RD branding on upstream')
+    outputs:
+      new: ${{ steps.brand.outputs.new }}
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - name: Checkout this fork with full history
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          ref: master
+          # Both the merge base and the 3-way apply need real history, so a
+          # shallow clone is not enough.
+          fetch-depth: 0
+          # A GITHUB_TOKEN push cannot touch .github/workflows, and the rewrite
+          # below replaces workflow files with the ones master already carries.
+          # RD_SYNC_TOKEN is a classic PAT with the `workflow` scope; the
+          # GITHUB_TOKEN fallback keeps manual runs working for the branding
+          # verification even when the secret is absent.
+          token: ${{ secrets.RD_SYNC_TOKEN != '' && secrets.RD_SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: Keep this workflow across the reset
+        # `git reset --hard` below drops every tracked file, including this one.
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/keep"
+          cp .github/workflows/sync-upstream.yml "$RUNNER_TEMP/keep/sync-upstream.yml"
+
+      - name: Rebase the RD branding onto the upstream commit
+        id: brand
+        env:
+          REF: ${{ inputs.upstream-ref }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          set -euo pipefail
+          ref="${REF:-master}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/rustdesk/rustdesk.git 2>/dev/null || true
+
+          if git fetch --no-tags upstream "refs/heads/$ref"; then
+            echo "fetched upstream branch $ref"
+          elif git fetch --no-tags upstream "refs/tags/$ref"; then
+            echo "fetched upstream tag $ref"
+          else
+            echo "::error::upstream has neither a branch nor a tag named $ref"
+            exit 1
+          fi
+
+          sha=$(git rev-parse FETCH_HEAD)
+          previous=$(git rev-parse HEAD)
+          echo "upstream=$sha" >> "$GITHUB_OUTPUT"
+          echo "previous=$previous" >> "$GITHUB_OUTPUT"
+
+          # master is upstream commit + RD commit, so when upstream has not moved
+          # the current commit's ancestry already contains $sha.
+          if [ "${FORCE:-false}" != "true" ] && git merge-base --is-ancestor "$sha" HEAD; then
+            echo "master already contains upstream $sha"
+            echo "new=no" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "new=yes" >> "$GITHUB_OUTPUT"
+
+          # The last upstream commit master has in common with the new one: the
+          # diff from there to master is the whole RD branding, including any
+          # commit stacked on top of it.
+          base=$(git merge-base HEAD "$sha")
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          git diff --binary "$base" HEAD \
+            -- . ':(exclude).github/workflows/sync-upstream.yml' \
+            > "$RUNNER_TEMP/rd-brand.patch"
+          echo "branding diff: $(wc -l < "$RUNNER_TEMP/rd-brand.patch") lines over $(grep -c '^diff --git' "$RUNNER_TEMP/rd-brand.patch" || true) files"
+
+          # The official source is the new base.
+          git reset --hard "$sha"
+
+          if git apply --3way --binary "$RUNNER_TEMP/rd-brand.patch"; then
+            echo "the RD branding applies cleanly on $sha"
+          else
+            git diff --name-only --diff-filter=U | sort -u > "$RUNNER_TEMP/conflicts.txt" || true
+            git reset --hard "$sha"
+            {
+              echo "### The RD branding no longer applies"
+              echo ""
+              echo "Upstream moved to \`$sha\` and the branding in master does not apply on it."
+              echo "Nothing was pushed and no APK was built."
+              echo ""
+              echo "Conflicting files:"
+              echo ""
+              sed 's/^/    /' "$RUNNER_TEMP/conflicts.txt" 2>/dev/null || echo "    (none reported)"
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "new=conflict" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          # The branding diff is built from master, so neither it nor this
+          # workflow is part of it: both are added back here.
+          cp "$RUNNER_TEMP/keep/sync-upstream.yml" .github/workflows/sync-upstream.yml
+          git add -A
+          # `.gitignore` excludes every `*png`, so the generated icons need -f.
+          git add -f flutter/assets/icon.png flutter/assets/logo.png \
+                     flutter/assets/logo_dark.png flutter/assets/logo_light.png
+          git commit -q -m "RD branding on upstream $sha"
+
+      - name: Verify the RD branding landed
+        if: steps.brand.outputs.new == 'yes'
+        run: |
+          set -euo pipefail
+          bad=0
+          check() { if ! eval "$1"; then echo "::error::$2"; bad=1; fi; }
+
+          check "grep -q 'pub const APP_BRAND: &str = \"RD\";' src/common.rs" \
+                "src/common.rs no longer defines APP_BRAND"
+          check "grep -q 'apply_app_brand();' src/common.rs" \
+                "apply_app_brand() is no longer called"
+          check "grep -q 'namespace \"com.gittuyn.rd\"' flutter/android/app/build.gradle" \
+                "the Android namespace is no longer com.gittuyn.rd"
+          check "grep -q 'applicationId \"com.gittuyn.rd\"' flutter/android/app/build.gradle" \
+                "the application id is no longer com.gittuyn.rd"
+          check "grep -q 'android:scheme=\"rd\"' flutter/android/app/src/main/AndroidManifest.xml" \
+                "the rd:// scheme is gone from the manifest"
+          check "test ! -d flutter/android/app/src/main/kotlin/com/carriez" \
+                "the upstream com.carriez package returned"
+          check "grep -q 'replace_app_name' src/lang.rs" \
+                "src/lang.rs no longer rewrites the app name"
+          check "grep -q 'RD-' .github/workflows/flutter-build.yml" \
+                "the workflow no longer names the artifacts RD-*"
+          check "test -f tools/rd_icon.py" \
+                "the icon generator is gone"
+
+          if [ "$bad" = 1 ]; then
+            echo "The branding applied but part of it is missing. Nothing was pushed."
+            exit 1
+          fi
+          echo "RD branding intact"
+
+      - name: Open an issue when the branding conflicts
+        if: steps.brand.outputs.new == 'conflict'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          UPSTREAM: ${{ steps.brand.outputs.upstream }}
+        run: |
+          set -euo pipefail
+          body="$RUNNER_TEMP/body.md"
+          {
+            echo "Upstream \`${{ inputs.upstream-ref || 'master' }}\` moved to \`$UPSTREAM\`"
+            echo "and the RD branding in master does not apply on it."
+            echo ""
+            echo "Nothing was pushed and no APK was built."
+            echo ""
+            echo "Resolve it locally, then push master:"
+            echo ""
+            echo '```'
+            echo 'git fetch --no-tags upstream master'
+            echo 'git merge --no-ff FETCH_HEAD   # keep the RD side of each conflict'
+            echo './tools/rd_icon.py             # only if a res/ or assets/ icon conflicts'
+            echo 'git commit && git push origin HEAD:master'
+            echo '```'
+            echo ""
+            echo "Conflicting files:"
+            echo ""
+            echo '```'
+            cat "$RUNNER_TEMP/conflicts.txt" 2>/dev/null || echo "(none reported)"
+            echo '```'
+          } > "$body"
+          gh issue create \
+            --title "RD branding no longer applies to upstream $UPSTREAM" \
+            --body-file "$body" || echo "::warning::could not open an issue"
+          echo "::error::The RD branding does not apply to upstream; see the run summary"
+          exit 1
+
+      - name: Push master and tag the build
+        id: tag
+        if: steps.brand.outputs.new == 'yes'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          version=${version:-0.0.0}
+          short=$(git rev-parse --short=7 HEAD)
+          tag="RD-$version-$short"
+
+          # master is rewritten to "upstream + the RD branding" each time upstream
+          # moves, so the push has to be forced; the lease keeps it honest.
+          git push --force-with-lease=refs/heads/master:${{ steps.brand.outputs.previous }} origin HEAD:master
+
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+            echo "Tag $tag already exists; keeping it"
+          else
+            git tag -a "$tag" -m "RD $version built from upstream ${{ steps.brand.outputs.upstream }}"
+            # Pushed with GITHUB_TOKEN on purpose: a tag push made with the PAT
+            # would start Flutter Tag Build as well and build everything twice.
+            # The build job below is the only build for this tag.
+            git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$tag"
+          fi
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Building $tag"
+            echo ""
+            echo "- upstream: \`${{ steps.brand.outputs.upstream }}\`"
+            echo "- version: \`$version\`"
+            echo "- master: \`${{ github.server_url }}/${{ github.repository }}/commit/$short\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # Called directly instead of pushing a tag and dispatching a second workflow: a tag
+  # push made with GITHUB_TOKEN starts nothing, and workflow_dispatch is not available
+  # to every token. A reusable workflow call always runs.
+  build:
+    needs: sync
+    if: needs.sync.outputs.new == 'yes' && needs.sync.outputs.tag != ''
+    permissions:
+      contents: write
+    uses: ./.github/workflows/flutter-build.yml
+    secrets: inherit
+    with:
+      upload-artifact: true
+      upload-tag: ${{ needs.sync.outputs.tag }}
+      publish-update-metadata: false

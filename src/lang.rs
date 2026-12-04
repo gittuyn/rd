@@ -271,33 +271,7 @@ pub fn translate_locale(name: String, locale: &str) -> String {
         if let Some(value) = placeholder_value.as_ref() {
             s = s.replace("{}", &value);
         }
-        if !crate::is_rustdesk() {
-            if s.contains("RustDesk")
-                && !name.starts_with("upgrade_rustdesk_server_pro")
-                && name != "powered_by_me"
-            {
-                let app_name = crate::get_app_name();
-                if !app_name.contains("RustDesk") {
-                    s = s.replace("RustDesk", &app_name);
-                } else {
-                    // https://github.com/rustdesk/rustdesk-server-pro/issues/845
-                    // If app_name contains "RustDesk" (e.g., "RustDesk-Admin"), we need to avoid
-                    // replacing "RustDesk" within the already-substituted app_name, which would
-                    // cause duplication like "RustDesk-Admin" -> "RustDesk-Admin-Admin".
-                    //
-                    // app_name only contains alphanumeric and hyphen.
-                    const PLACEHOLDER: &str = "#A-P-P-N-A-M-E#";
-                    if !s.contains(PLACEHOLDER) {
-                        s = s.replace(&app_name, PLACEHOLDER);
-                        s = s.replace("RustDesk", &app_name);
-                        s = s.replace(PLACEHOLDER, &app_name);
-                    } else {
-                        // It's very unlikely to reach here.
-                        // Skip replacement to avoid incorrect result.
-                    }
-                }
-            }
-        }
+        s = replace_app_name(&s, &name, &crate::get_app_name());
         s
     };
     if let Some(v) = m.get(&name as &str) {
@@ -313,6 +287,35 @@ pub fn translate_locale(name: String, locale: &str) -> String {
         }
     }
     replace(&name.as_str())
+}
+
+fn replace_app_name(s: &str, name: &str, configured_app_name: &str) -> String {
+    if !s.contains("RustDesk")
+        || name.starts_with("upgrade_rustdesk_server_pro")
+        || name == "powered_by_me"
+    {
+        return s.to_owned();
+    }
+
+    let app_name = if configured_app_name == "RustDesk" {
+        "RD"
+    } else {
+        configured_app_name
+    };
+    if !app_name.contains("RustDesk") {
+        return s.replace("RustDesk", app_name);
+    }
+
+    // https://github.com/rustdesk/rustdesk-server-pro/issues/845
+    // Avoid duplicating the RustDesk prefix in custom names like "RustDesk-Admin".
+    const PLACEHOLDER: &str = "#A-P-P-N-A-M-E#";
+    if s.contains(PLACEHOLDER) {
+        return s.to_owned();
+    }
+
+    s.replace(app_name, PLACEHOLDER)
+        .replace("RustDesk", app_name)
+        .replace(PLACEHOLDER, app_name)
 }
 
 // Matching pattern is {}
@@ -463,11 +466,28 @@ mod test {
     }
 
     #[test]
-    fn test_translations_spell_the_app_name_as_rustdesk() {
+    fn test_default_app_brand_is_rd_and_custom_brand_is_preserved() {
         use super::*;
 
-        // translate() swaps the exact "RustDesk" for a custom client's name, so any other
-        // spelling stays visible in custom clients.
+        assert_eq!(
+            replace_app_name("About RustDesk", "About RustDesk", "RustDesk"),
+            "About RD"
+        );
+        assert_eq!(
+            replace_app_name("About RustDesk", "About RustDesk", "RustDesk-Admin"),
+            "About RustDesk-Admin"
+        );
+        assert_eq!(
+            replace_app_name("Powered by RustDesk", "powered_by_me", "RustDesk"),
+            "Powered by RustDesk"
+        );
+    }
+
+    #[test]
+    fn test_translation_sources_keep_the_canonical_brand_token() {
+        use super::*;
+
+        // Locale sources keep RustDesk so translate_locale can replace it with RD or a custom name.
         let re = hbb_common::regex::Regex::new(r"(?i)\brus?t?desk\b").unwrap();
         for table in [&*da::T, &*el::T, &*es::T, &*nl::T, &*uk::T] {
             for (key, value) in table.iter() {

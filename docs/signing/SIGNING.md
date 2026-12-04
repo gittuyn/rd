@@ -50,3 +50,17 @@ python tools/verify_apk_signature.py RD-1.5.3-aarch64-signed.apk
 
 keystore 与口令存放在仓库之外（`D:\BaiduSyncdisk\DSH\RustDesk-signing\`）。
 该目录一旦丢失，就无法再发布可覆盖升级的新版本，请自行多重备份。
+
+## 装哪个包
+
+按手机的 CPU 架构选，选错会得到华为的 -103「该安装包未包含任何证书」——
+那句提示具有误导性，实际是安装器在解析阶段就放弃了，不是文件真的没签名。
+
+| 设备 | 选这个 |
+| --- | --- |
+| 近几年的真机（华为 Mate/Pura 系列、高通/麒麟 64 位机型） | `RD-<ver>-aarch64-signed.apk` |
+| 很老的 32 位 ARM 设备、部分电视盒子 | `RD-<ver>-armv7-signed.apk` |
+| 安卓模拟器、x86 平板 | `RD-<ver>-x86_64-signed.apk` |
+| 不确定 | `RD-<ver>-universal-signed.apk`（三个 ABI 都含，约 79 MB） |
+
+拿不准时先用 universal，能装上就说明包没问题，再按需换单个 ABI 的瘦包。
